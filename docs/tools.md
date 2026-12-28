@@ -296,6 +296,18 @@ overlap rejection). `validate` requires `expectedRevision` and `baseIdentity`
 any Cargo process, and runs the same Cargo targets as `check` against the
 candidate with a dedicated root guard and an isolated target directory; only a
 current-revision, non-cancelled, identity-matched PASS/FAIL is fresh evidence.
+Candidate builds use a warm slot: a server-owned directory with a stable source
+path and a retained Cargo target, reconciled byte for byte with the candidate
+revision before each run. A slot keeps artifacts, not verdicts; Cargo runs for
+every request. If only existing `.rs` files differ from the previous run, Cargo's
+incremental state is kept. If any other file changed, appeared, or disappeared,
+all workspace packages are rebuilt and only external dependencies stay warm. A
+changed manifest, lockfile, `build.rs`, toolchain file, or `.cargo` file, and a
+run that was cancelled, timed out, or was not cleaned up, start from an empty
+target. As in an ordinary Cargo target, a build script that reads `.rs` files
+without declaring them is not rerun when only those files change. At most eight
+slots are kept, and a target above 8 GiB is dropped. When all slots are busy the
+per-change target is used.
 `export` requires a current authorization epoch and the same hash check, returns
 a revision-bound package with an honest `verified` flag, and `discard` removes
 the scratch without following symlinks. Symlinks, special file types, or limit
@@ -635,8 +647,9 @@ it must not be added to preflight time as though they were disjoint metrics.
 | `change.max_active` | `4` | Concurrent active changes per server. |
 | `change.max_files` | `20000` | Captured files per change. |
 | `change.max_bytes` | `268435456` | Captured candidate bytes per change. |
-| `change.ttl_ms` | `86400000` | Orphan and discarded scratch retention before the startup sweep. |
+| `change.ttl_ms` | `86400000` | Orphan, discarded, and idle warm-slot retention before the startup sweep. |
 | `change.max_revisions` | `32` | Stage revisions per change. |
+| `change.warm_slots` | `2` | Retained validation slots per workspace (`0`–`8`); `0` gives every change an empty target directory. |
 | `repair.max_candidates` | `4` | Candidate attempts per `repair` action; requests may only narrow. |
 | `repair.max_compiles` | `4` | Cargo validations per `repair` action; requests may only narrow. |
 | `repair.wall_time_ms` | `120000` | Wall-clock budget per `repair` action; requests may only narrow. |

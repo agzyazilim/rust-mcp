@@ -4,7 +4,9 @@
 //! workspace. Every later action operates on the server-owned candidate copy.
 //! Candidate validation runs through the existing [`CheckService`] with a
 //! dedicated `RootGuard` and an isolated server-owned Cargo target directory,
-//! so a build never touches the original workspace or target directory.
+//! so a build never touches the original workspace or target directory. The
+//! target directory comes from a warm slot (see the `slots` module) when one is
+//! free and is empty otherwise.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -56,6 +58,7 @@ use super::runtime::{
     RuntimeSnapshotPair, SnapshotError, copy_tree_bounded, expected_baseline_files,
     expected_candidate_files, reverse_apply, verify_and_digest,
 };
+use super::slots::{SlotPool, WarmSlot};
 use super::store::{
     ChangeStore, MAX_CLEANUP_WARNINGS, is_valid_change_id, normalize_lexical, now_ms, truncate,
 };
@@ -182,6 +185,7 @@ pub struct ChangeService {
     roots: Arc<RootGuard>,
     supervisor: ProcessSupervisor,
     store: ChangeStore,
+    slots: SlotPool,
     locks: Vec<Arc<AsyncMutex<()>>>,
     cleanup_warnings: Mutex<Vec<String>>,
     migration_analyzer: Option<Arc<dyn MigrationAnalyzer>>,
@@ -211,18 +215,26 @@ impl ChangeService {
         supervisor: ProcessSupervisor,
     ) -> Result<Self, String> {
         let store = ChangeStore::new(&config.change)?;
+        let slots = SlotPool::new(store.root(), config.change.warm_slots, config.change.ttl_ms);
         let sweep = store.sweep();
+        let (removed_slots, slot_warnings) = slots.sweep();
         let recovery = store.recover_interrupted();
         let mut cleanup_warnings = Vec::new();
-        for warning in sweep.warnings.iter().chain(recovery.warnings.iter()) {
+        for warning in sweep
+            .warnings
+            .iter()
+            .chain(&recovery.warnings)
+            .chain(&slot_warnings)
+        {
             if cleanup_warnings.len() < MAX_CLEANUP_WARNINGS {
                 cleanup_warnings.push(warning.clone());
             }
             tracing::warn!(warning = %warning, "change scratch sweep left cleanup residue");
         }
-        if sweep.removed > 0 {
+        if sweep.removed > 0 || removed_slots > 0 {
             tracing::info!(
                 removed = sweep.removed,
+                removed_slots,
                 "change scratch sweep removed entries"
             );
         }
@@ -238,6 +250,7 @@ impl ChangeService {
             roots,
             supervisor,
             store,
+            slots,
             locks: (0..LOCK_STRIPES)
                 .map(|_| Arc::new(AsyncMutex::new(())))
                 .collect(),
@@ -255,6 +268,53 @@ impl ChangeService {
 
     pub fn scratch_root(&self) -> &Path {
         self.store.root()
+    }
+
+    /// Reconciles a retained slot with the recorded revision. `None` selects
+    /// the per-change copy and its empty target directory, so a slot problem
+    /// costs time but never changes which bytes are validated.
+    async fn warm_slot(
+        &self,
+        id: &str,
+        record: &ChangeRecord,
+        cancellation: &CancellationToken,
+    ) -> Option<WarmSlot> {
+        if !self.slots.enabled() {
+            return None;
+        }
+        let slots = self.slots.clone();
+        let manifest_path = self.store.manifest_path(id);
+        let candidate_root = self.store.candidate_dir(id);
+        let record = record.clone();
+        let cancellation = cancellation.clone();
+        let reconciled = tokio::task::spawn_blocking(move || {
+            let manifest = fs::read(&manifest_path)
+                .map_err(|error| format!("capture manifest is unavailable: {error}"))?;
+            let manifest: CaptureManifest = serde_json::from_slice(&manifest)
+                .map_err(|error| format!("capture manifest is malformed: {error}"))?;
+            let expected = expected_candidate_files(&record, &manifest)
+                .map_err(|error| error.reason().to_owned())?;
+            slots.acquire(&record.capture_root, &candidate_root, &expected, &|| {
+                cancellation.is_cancelled()
+            })
+        })
+        .await
+        .unwrap_or_else(|error| Err(format!("slot worker failed: {error}")));
+        match reconciled {
+            Ok(Some(slot)) => {
+                tracing::debug!(
+                    reuse = slot.reuse().as_str(),
+                    changed_files = slot.changed_files(),
+                    "warm validation slot acquired"
+                );
+                Some(slot)
+            }
+            Ok(None) => None,
+            Err(reason) => {
+                tracing::warn!(%reason, "warm validation slot was not usable");
+                None
+            }
+        }
     }
 
     /// Reads one candidate-relative regular source file after verifying that
@@ -1587,7 +1647,12 @@ impl ChangeService {
                 dependency_roots.push(root.clone());
             }
         }
-        let guard = match RootGuard::new([candidate_root.clone()], dependency_roots) {
+        let slot = self.warm_slot(&id, &record, &cancellation).await;
+        let (build_root, cache_dir) = match &slot {
+            Some(slot) => (slot.source_dir(), slot.cache_dir()),
+            None => (candidate_root.clone(), self.store.cache_dir(&id)),
+        };
+        let guard = match RootGuard::new([build_root.clone()], dependency_roots) {
             Ok(guard) => Arc::new(guard),
             Err(error) => {
                 return self.error_outcome(
@@ -1601,9 +1666,12 @@ impl ChangeService {
         };
         let mut config = self.config.clone();
         config.gate.cache = GateCache::Isolated;
-        config.gate.cache_dir = self.store.cache_dir(&id);
+        config.gate.cache_dir = cache_dir;
+        // Nothing else writes the server-owned copy, so there is no editor burst
+        // to wait for.
+        config.gate.debounce_ms = 0;
         let service = CheckService::new(config, Arc::clone(&guard));
-        let gate_request = GateRequest::new(candidate_root.clone(), request.target)
+        let gate_request = GateRequest::new(build_root, request.target)
             .with_options(request.options.clone())
             .with_detail(request.detail)
             .with_timings(request.timings)
@@ -1612,6 +1680,17 @@ impl ChangeService {
             .run(gate_request, progress, Some(cancellation.clone()))
             .await;
         service.close().await;
+        if let Some(slot) = slot {
+            // Any other status may leave a killed or unreaped Cargo process
+            // behind; such a target directory is not reused.
+            let finished = matches!(
+                evidence.status,
+                GateStatus::FastPass | GateStatus::FullPass | GateStatus::Fail
+            );
+            if let Err(reason) = slot.release(finished) {
+                tracing::warn!(%reason, "warm validation slot was not retained");
+            }
+        }
 
         let updated = match self.store.load(&id) {
             Ok(Some(updated)) if updated.revision == record.revision => updated,

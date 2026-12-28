@@ -11,6 +11,7 @@ pub(crate) mod model;
 mod patch;
 mod runtime;
 mod service;
+mod slots;
 mod store;
 
 pub use migrate::{

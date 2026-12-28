@@ -160,6 +160,38 @@ impl Fixture {
     fn change_dir(&self, id: &str) -> PathBuf {
         self.config.change.scratch_dir.join(id)
     }
+
+    fn slots(&self) -> Vec<PathBuf> {
+        fs::read_dir(self.config.change.scratch_dir.join("slots"))
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| path.is_dir())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Creates a change, replaces `src/lib.rs`, and validates revision 1.
+    async fn validate_source(&self, old: &str, new: &str) -> (String, ChangeOutcome) {
+        let created = self.execute(create_request()).await;
+        assert_eq!(created.status, "CREATED", "{created:#?}");
+        let id = created.data.change_id.clone().expect("change id");
+        let base = created.data.base_identity.clone().expect("base identity");
+        let staged = self
+            .execute(stage_request(
+                &id,
+                0,
+                &base,
+                vec![patch("src/lib.rs", old, new)],
+                vec![],
+            ))
+            .await;
+        assert_eq!(staged.status, "STAGED", "{staged:#?}");
+        let outcome = self.execute(validate_request(&id, 1, &base)).await;
+        (id, outcome)
+    }
 }
 
 impl Drop for Fixture {
@@ -287,6 +319,67 @@ fn assert_unchanged(fixture: &Fixture, expected: &[(&str, String)]) {
             "original file changed: {relative}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_warm_slot_never_carries_a_verdict_between_changes() {
+    let source = "pub fn value() -> u8 { 1 }\n";
+    let fixture = Fixture::new("warm", source.as_bytes(), false, |_root, _config| {});
+    for (body, status) in [
+        ("2", "PASS"),
+        ("\"broken\"", "FAIL"),
+        ("3", "PASS"),
+        ("\"broken\"", "FAIL"),
+        ("2", "PASS"),
+    ] {
+        let replacement = format!("pub fn value() -> u8 {{ {body} }}");
+        let (id, outcome) = fixture
+            .validate_source(source.trim_end(), &replacement)
+            .await;
+        assert_eq!(outcome.status, status, "{body}: {outcome:#?}");
+        assert_eq!(outcome.data.verified, status == "PASS");
+        // The candidate copy itself is only read, never compiled in place.
+        assert!(!fixture.change_dir(&id).join("cache").exists());
+        let discarded = fixture.execute(discard_request(&id)).await;
+        assert_eq!(discarded.status, "DISCARDED", "{discarded:#?}");
+    }
+    let slots = fixture.slots();
+    assert_eq!(slots.len(), 1, "consecutive changes share one slot");
+    assert!(slots[0].join("state").is_file(), "a clean slot is retained");
+}
+
+#[tokio::test]
+async fn disabled_warm_slots_keep_the_per_change_target() {
+    let source = "pub fn value() -> u8 { 1 }\n";
+    let fixture = Fixture::new("cold", source.as_bytes(), false, |_root, config| {
+        config.change.warm_slots = 0;
+    });
+    let (id, outcome) = fixture
+        .validate_source(source.trim_end(), "pub fn value() -> u8 { 2 }")
+        .await;
+    assert_eq!(outcome.status, "PASS", "{outcome:#?}");
+    assert!(fixture.change_dir(&id).join("cache").is_dir());
+    assert!(fixture.slots().is_empty());
+}
+
+#[tokio::test]
+async fn a_configured_build_dir_cannot_leave_the_isolated_target() {
+    let source = "pub fn value() -> u8 { 1 }\n";
+    let fixture = Fixture::new("build-dir", source.as_bytes(), false, |root, _config| {
+        fs::create_dir_all(root.join(".cargo")).expect("create Cargo config directory");
+        fs::write(
+            root.join(".cargo/config.toml"),
+            "[build]\nbuild-dir = \"escaped-build\"\n",
+        )
+        .expect("write Cargo config");
+    });
+    let (_id, outcome) = fixture
+        .validate_source(source.trim_end(), "pub fn value() -> u8 { 2 }")
+        .await;
+    assert_eq!(outcome.status, "PASS", "{outcome:#?}");
+    let slots = fixture.slots();
+    assert_eq!(slots.len(), 1);
+    assert!(!slots[0].join("candidate/escaped-build").exists());
 }
 
 #[tokio::test]
@@ -449,7 +542,8 @@ async fn revision_bound_flow_is_isolated_and_verified() {
         !fixture.root.join("target").exists(),
         "the original target directory must not be created"
     );
-    assert!(fixture.change_dir(&id).join("cache").exists());
+    assert_eq!(fixture.slots().len(), 1, "the build used a warm slot");
+    assert!(!fixture.change_dir(&id).join("cache").exists());
 
     let discarded = fixture.execute(discard_request(&id)).await;
     assert_eq!(discarded.status, "DISCARDED", "{discarded:#?}");

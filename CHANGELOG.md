@@ -8,6 +8,22 @@ Changelog structure.
 
 ## [Unreleased]
 
+### Added
+
+- Warm validation slots for `change`, `repair`, `work` and `api(action=probe)`:
+  candidate builds reuse a stable source path and Cargo target directory instead
+  of rebuilding the dependency graph for every change. `change.warm_slots`
+  (default `2`, `0` disables) sets the number of slots per workspace.
+
+### Changed
+
+- Builds of server-owned copies no longer wait for `gate.debounce_ms`.
+
+### Fixed
+
+- A configured Cargo `build.build-dir` no longer moves intermediate artifacts out
+  of isolated target directories, where they were never removed.
+
 ## [0.6.0] - 2026-10-31
 
 ### Added
