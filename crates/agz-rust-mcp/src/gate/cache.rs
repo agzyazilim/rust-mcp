@@ -95,10 +95,14 @@ pub fn select_gate_cache(
     // must receive an identity-preserving ordinary spelling so the linker can
     // open its build artifacts on Windows. `target_directory` stays canonical
     // for input-identity comparisons.
+    let cargo_target = primary_spelling(&target_directory).into_os_string();
+    // A configured `build.build-dir` would move intermediate artifacts out of
+    // the isolated directory, where no owner of that directory removes them.
     environment.insert(
-        OsString::from("CARGO_TARGET_DIR"),
-        primary_spelling(&target_directory).into_os_string(),
+        OsString::from("CARGO_BUILD_BUILD_DIR"),
+        cargo_target.clone(),
     );
+    environment.insert(OsString::from("CARGO_TARGET_DIR"), cargo_target);
     Ok(CacheSelection {
         mode: CacheMode::Isolated,
         target_directory,

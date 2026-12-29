@@ -290,6 +290,19 @@ diziniyle çalıştırır; yalnız güncel revizyona ait, iptal edilmemiş ve ki
 eşleşen PASS/FAIL taze kanıt sayılır. `export` güncel yetkilendirme epoch'unu ve
 aynı hash kontrolünü zorunlu tutar, revizyona bağlı paketi dürüst bir `verified`
 işaretiyle döndürür; `discard` scratch alanını symlink izlemeden kaldırır.
+Aday derlemeleri sıcak slot kullanır: kaynak yolu sabit, Cargo target dizini
+korunan ve her koşudan önce aday revizyonuyla byte düzeyinde eşitlenen sunucuya
+ait bir dizin. Slot artifact saklar, karar saklamaz; Cargo her istekte çalışır.
+Önceki koşudan yalnız mevcut `.rs` dosyaları farklıysa Cargo'nun incremental
+durumu korunur. Başka bir dosya değişir, eklenir veya silinirse bütün workspace
+paketleri yeniden derlenir, yalnız dış bağımlılıklar sıcak kalır. Manifest,
+lockfile, `build.rs`, toolchain dosyası veya `.cargo` dosyası değiştiğinde ve
+iptal edilen, zaman aşımına uğrayan veya temizlenemeyen koşudan sonra boş target
+ile başlanır. Sıradan Cargo target dizininde olduğu gibi, `.rs` dosyalarını
+bildirmeden okuyan bir build script yalnız o dosyalar değişince yeniden
+çalıştırılmaz. En fazla sekiz slot tutulur, 8 GiB üzerindeki target silinir.
+Bütün slotlar doluysa change'e özel target kullanılır. Raporlanan komut aday
+kopyayı gösterir; koşu sırasında slot kaynağı onunla byte düzeyinde aynıdır.
 Symlink, özel dosya türü veya sınır aşımı yakalamayı `INCOMPLETE_INPUTS` olarak
 kapalı biçimde başarısız kılar; yakalanan ağaç dışındaki göreli path
 bağımlılıkları için de `create`, aday kopya `path = "..."` referanslarını
@@ -623,8 +636,9 @@ sonrası girdi kimliği kontrolleri korunur. `check.queueMs` kabul, metadata/kay
 | `change.max_active` | `4` | Sunucu başına eşzamanlı etkin change. |
 | `change.max_files` | `20000` | Change başına yakalanan dosya. |
 | `change.max_bytes` | `268435456` | Change başına yakalanan aday byte. |
-| `change.ttl_ms` | `86400000` | Açılış taramasından önce orphan ve discarded scratch saklama süresi. |
+| `change.ttl_ms` | `86400000` | Açılış taramasından önce orphan, discarded scratch ve boştaki sıcak slot saklama süresi. |
 | `change.max_revisions` | `32` | Change başına stage revizyonu. |
+| `change.warm_slots` | `2` | Workspace başına korunan doğrulama slotu (`0`–`8`); `0` her change'e boş target dizini verir. |
 | `repair.max_candidates` | `4` | `repair` işlemi başına aday denemesi; istekler yalnız daraltabilir. |
 | `repair.max_compiles` | `4` | `repair` işlemi başına Cargo doğrulaması; istekler yalnız daraltabilir. |
 | `repair.wall_time_ms` | `120000` | `repair` işlemi başına duvar saati bütçesi; istekler yalnız daraltabilir. |

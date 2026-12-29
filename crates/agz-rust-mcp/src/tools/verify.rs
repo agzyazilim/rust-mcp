@@ -3927,6 +3927,7 @@ impl VerifyService {
         let mut config = change.config().clone();
         config.gate.cache = GateCache::Isolated;
         config.gate.cache_dir = change.cache_dir(probe_id);
+        config.gate.debounce_ms = 0;
         let service = CheckService::new(config, guard);
         let mut runs = Vec::new();
         for run in 1..=repeats {

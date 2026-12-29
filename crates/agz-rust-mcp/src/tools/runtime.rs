@@ -926,6 +926,7 @@ impl RuntimeCompareService {
         let mut config = self.config.clone();
         config.gate.cache = GateCache::Isolated;
         config.gate.cache_dir = cache_dir.to_owned();
+        config.gate.debounce_ms = 0;
         let service = CheckService::new(config, Arc::clone(&guard));
         let gate_request = GateRequest::new(root.to_owned(), request.gate_target)
             .with_options(request.gate_options.clone())

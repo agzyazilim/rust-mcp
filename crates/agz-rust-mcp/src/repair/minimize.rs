@@ -732,6 +732,7 @@ impl MinimizeSession {
         let mut config = self.config.clone();
         config.gate.cache = GateCache::Isolated;
         config.gate.cache_dir = self.cache_root.clone();
+        config.gate.debounce_ms = 0;
         let service = CheckService::new(config, Arc::new(guard));
         let request = GateRequest::new(root.clone(), self.target).with_detail(GateDetail::Compact);
         self.compiles = self.compiles.saturating_add(1);

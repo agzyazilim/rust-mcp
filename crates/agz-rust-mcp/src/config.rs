@@ -192,6 +192,9 @@ pub struct ChangeConfig {
     pub max_bytes: u64,
     pub ttl_ms: u64,
     pub max_revisions: u64,
+    /// Retained validation slots per workspace; `0` gives every change its own
+    /// empty Cargo target directory.
+    pub warm_slots: u64,
 }
 
 /// Bounds for the bounded work executor. `wall_time_ms` is the per-work wall
@@ -410,6 +413,7 @@ impl Config {
                 max_bytes: 268_435_456,
                 ttl_ms: 86_400_000,
                 max_revisions: 32,
+                warm_slots: 2,
             },
             verify: VerifyConfig {
                 max_cells: 8,
@@ -619,6 +623,7 @@ impl Config {
         check_range("change.max_bytes", self.change.max_bytes, 1_024, u64::MAX)?;
         check_range("change.ttl_ms", self.change.ttl_ms, 1, u64::MAX)?;
         check_range("change.max_revisions", self.change.max_revisions, 1, 4_096)?;
+        check_range("change.warm_slots", self.change.warm_slots, 0, 8)?;
         check_range("work.max_active", self.work.max_active, 1, 64)?;
         check_range("work.max_compiles", self.work.max_compiles, 1, 4_096)?;
         check_range("work.max_candidates", self.work.max_candidates, 1, 256)?;
@@ -1023,6 +1028,8 @@ pub struct CliOptions {
     pub change_ttl_ms: Option<u64>,
     #[arg(long = "change-max-revisions")]
     pub change_max_revisions: Option<u64>,
+    #[arg(long = "change-warm-slots")]
+    pub change_warm_slots: Option<u64>,
     #[arg(long = "verify-max-cells")]
     pub verify_max_cells: Option<u64>,
     #[arg(long = "verify-max-wall-ms")]
@@ -1250,6 +1257,7 @@ struct FileChangeConfig {
     max_bytes: Option<u64>,
     ttl_ms: Option<u64>,
     max_revisions: Option<u64>,
+    warm_slots: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -1448,6 +1456,7 @@ fn apply_file(config: &mut Config, file: FileConfig) {
         apply_opt(&mut config.change.max_bytes, change.max_bytes);
         apply_opt(&mut config.change.ttl_ms, change.ttl_ms);
         apply_opt(&mut config.change.max_revisions, change.max_revisions);
+        apply_opt(&mut config.change.warm_slots, change.warm_slots);
     }
     if let Some(verify) = file.verify {
         apply_opt(&mut config.verify.max_cells, verify.max_cells);
@@ -1662,6 +1671,9 @@ fn apply_environment(config: &mut Config, key: &str, value: &str) -> Result<(), 
         }
         "CHANGE__MAX_REVISIONS" => {
             config.change.max_revisions = parse_u64(value).map_err(invalid)?;
+        }
+        "CHANGE__WARM_SLOTS" => {
+            config.change.warm_slots = parse_u64(value).map_err(invalid)?;
         }
         "VERIFY__MAX_CELLS" => config.verify.max_cells = parse_u64(value).map_err(invalid)?,
         "VERIFY__MAX_WALL_MS" => config.verify.max_wall_ms = parse_u64(value).map_err(invalid)?,
@@ -1882,6 +1894,7 @@ fn apply_cli(config: &mut Config, cli: &CliOptions) -> Result<(), ConfigError> {
     apply_opt(&mut config.change.max_bytes, cli.change_max_bytes);
     apply_opt(&mut config.change.ttl_ms, cli.change_ttl_ms);
     apply_opt(&mut config.change.max_revisions, cli.change_max_revisions);
+    apply_opt(&mut config.change.warm_slots, cli.change_warm_slots);
     apply_opt(&mut config.verify.max_cells, cli.verify_max_cells);
     apply_opt(&mut config.verify.max_wall_ms, cli.verify_max_wall_ms);
     apply_opt(&mut config.verify.max_tests, cli.verify_max_tests);
@@ -2956,6 +2969,35 @@ mod tests {
         cli.context_capsule_ttl_ms = None;
         cli.context_max_items = None;
         cli
+    }
+
+    #[test]
+    fn warm_slot_configuration_wires_toml_environment_and_cli() {
+        let toml = Some("[change]\nwarm_slots = 3\n");
+        let environment = ("AGZ_RUST_MCP_CHANGE__WARM_SLOTS", "4");
+        let no_environment: [(&str, &str); 0] = [];
+        let resolve = |cli: &CliOptions| {
+            Config::from_sources("/workspace", toml, [environment], cli)
+                .expect("warm slot configuration layers resolve")
+                .change
+                .warm_slots
+        };
+        assert_eq!(Config::defaults_at("/workspace").change.warm_slots, 2);
+        assert_eq!(
+            Config::from_sources("/workspace", toml, no_environment, &cli())
+                .expect("TOML resolves")
+                .change
+                .warm_slots,
+            3
+        );
+        assert_eq!(resolve(&cli()), 4);
+        let mut disabled = cli();
+        disabled.change_warm_slots = Some(0);
+        assert_eq!(resolve(&disabled), 0);
+
+        let mut invalid = Config::defaults_at(test_path("warm-slots"));
+        invalid.change.warm_slots = 9;
+        assert_invalid_field(invalid.validate(), "change.warm_slots");
     }
 
     #[test]

@@ -6,8 +6,9 @@
 //! <scratch>/<change-id>/record.json      bounded change record
 //! <scratch>/<change-id>/manifest.json    base capture manifest (path/sha/bytes)
 //! <scratch>/<change-id>/candidate/       the only tree any patch touches
-//! <scratch>/<change-id>/cache/           optional per-change validation cache
+//! <scratch>/<change-id>/cache/           per-change target when no slot is free
 //! <scratch>/<change-id>/lock             cross-process advisory lock
+//! <scratch>/slots/                       retained validation slots (`slots`)
 //! ```
 //!
 //! The store never follows symlinks while removing scratch entries and removes
@@ -524,6 +525,7 @@ mod tests {
             max_bytes: 1_048_576,
             ttl_ms: 60_000,
             max_revisions: 8,
+            warm_slots: 0,
         }
     }
 
