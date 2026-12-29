@@ -307,7 +307,8 @@ run that was cancelled, timed out, or was not cleaned up, start from an empty
 target. As in an ordinary Cargo target, a build script that reads `.rs` files
 without declaring them is not rerun when only those files change. At most eight
 slots are kept, and a target above 8 GiB is dropped. When all slots are busy the
-per-change target is used.
+per-change target is used. The reported command names the candidate copy, whose
+bytes equal the slot source during the run.
 `export` requires a current authorization epoch and the same hash check, returns
 a revision-bound package with an honest `verified` flag, and `discard` removes
 the scratch without following symlinks. Symlinks, special file types, or limit

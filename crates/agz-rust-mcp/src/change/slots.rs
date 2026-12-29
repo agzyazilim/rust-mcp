@@ -262,6 +262,30 @@ impl WarmSlot {
         self.dir.join(CACHE_DIR)
     }
 
+    /// Names the candidate copy instead of the slot in a reported command. The
+    /// next validation replaces the slot source, so a recorded command that
+    /// names the slot would later build another candidate. Both directories hold
+    /// the same bytes while the slot is held.
+    ///
+    /// The comparison starts below the shared scratch root because the process
+    /// layer may spell that root differently on Windows.
+    pub(crate) fn command_for_candidate(&self, command: &str, candidate_dir: &Path) -> String {
+        let source = self.source_dir();
+        let below_scratch = self.dir.ancestors().nth(2).and_then(|scratch| {
+            Some((
+                source.strip_prefix(scratch).ok()?,
+                candidate_dir.strip_prefix(scratch).ok()?,
+            ))
+        });
+        match below_scratch {
+            Some((slot, candidate)) => command.replace(
+                slot.to_string_lossy().as_ref(),
+                candidate.to_string_lossy().as_ref(),
+            ),
+            None => command.to_owned(),
+        }
+    }
+
     pub(crate) const fn reuse(&self) -> SlotReuse {
         self.reuse
     }
@@ -727,6 +751,22 @@ mod tests {
                 "{extra} must be removed"
             );
         }
+    }
+
+    #[test]
+    fn reported_commands_name_the_candidate_copy() {
+        let fixture = Fixture::new(PROJECT);
+        let slot = fixture.acquire();
+        let manifest = |root: &Path| {
+            format!(
+                "cargo check --manifest-path {} --locked",
+                root.join("Cargo.toml").display()
+            )
+        };
+        assert_eq!(
+            slot.command_for_candidate(&manifest(&slot.source_dir()), &fixture.candidate),
+            manifest(&fixture.candidate)
+        );
     }
 
     #[test]

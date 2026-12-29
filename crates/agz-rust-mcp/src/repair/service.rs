@@ -495,17 +495,16 @@ impl RepairService {
                 }
                 break;
             }
-            match self
-                .run_candidate(
-                    candidate,
-                    &data,
-                    &base_patches,
-                    &base_new_files,
-                    target,
-                    workspace,
-                    &cancellation,
-                )
-                .await
+            match Box::pin(self.run_candidate(
+                candidate,
+                &data,
+                &base_patches,
+                &base_new_files,
+                target,
+                workspace,
+                &cancellation,
+            ))
+            .await
             {
                 CandidateRun::Measured(result) => {
                     candidates_used = candidates_used.saturating_add(1);

@@ -1676,11 +1676,14 @@ impl ChangeService {
             .with_detail(request.detail)
             .with_timings(request.timings)
             .with_root_epoch(0);
-        let evidence = service
+        let mut evidence = service
             .run(gate_request, progress, Some(cancellation.clone()))
             .await;
         service.close().await;
         if let Some(slot) = slot {
+            for step in &mut evidence.steps {
+                step.command = slot.command_for_candidate(&step.command, &candidate_root);
+            }
             // Any other status may leave a killed or unreaped Cargo process
             // behind; such a target directory is not reused.
             let finished = matches!(

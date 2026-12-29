@@ -301,7 +301,8 @@ iptal edilen, zaman aşımına uğrayan veya temizlenemeyen koşudan sonra boş 
 ile başlanır. Sıradan Cargo target dizininde olduğu gibi, `.rs` dosyalarını
 bildirmeden okuyan bir build script yalnız o dosyalar değişince yeniden
 çalıştırılmaz. En fazla sekiz slot tutulur, 8 GiB üzerindeki target silinir.
-Bütün slotlar doluysa change'e özel target kullanılır.
+Bütün slotlar doluysa change'e özel target kullanılır. Raporlanan komut aday
+kopyayı gösterir; koşu sırasında slot kaynağı onunla byte düzeyinde aynıdır.
 Symlink, özel dosya türü veya sınır aşımı yakalamayı `INCOMPLETE_INPUTS` olarak
 kapalı biçimde başarısız kılar; yakalanan ağaç dışındaki göreli path
 bağımlılıkları için de `create`, aday kopya `path = "..."` referanslarını
